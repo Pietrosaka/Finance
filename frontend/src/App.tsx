@@ -20,8 +20,8 @@ export default function App() {
     <ClerkAuthProvider>
       <Routes>
         <Route path="/" element={<Landing />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/cadastro" element={<Cadastro />} />
+        <Route path="/login/*" element={<Login />} />
+        <Route path="/cadastro/*" element={<Cadastro />} />
         <Route
           element={
             <Protected>
