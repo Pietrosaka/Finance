@@ -4,6 +4,7 @@ require_user para as rotas protegidas."""
 
 import os
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 import jwt
 import requests
@@ -44,6 +45,15 @@ def _is_production() -> bool:
     return _publishable_key().startswith("pk_live_")
 
 
+def _clerk_proxy_url() -> str:
+    public_url = os.environ.get("APP_PUBLIC_URL", "").strip().rstrip("/")
+    parsed = urlsplit(public_url)
+    if (parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password
+            or parsed.query or parsed.fragment):
+        raise HTTPException(status_code=503, detail="APP_PUBLIC_URL must be a public HTTPS origin")
+    return f"{public_url}{PROXY_PATH}"
+
+
 def _client_ip(request: Request) -> str:
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
@@ -67,9 +77,8 @@ async def clerk_proxy(path: str, request: Request):
     """Relay Clerk's Frontend API through this app's own domain."""
     if not _is_production():
         raise HTTPException(status_code=404)
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS}
-    headers["Clerk-Proxy-Url"] = f"https://{host.split(',')[0].strip()}{PROXY_PATH}"
+    headers["Clerk-Proxy-Url"] = _clerk_proxy_url()
     headers["Clerk-Secret-Key"] = _secret_key()
     headers["X-Forwarded-For"] = _client_ip(request)
     headers["Accept-Encoding"] = "gzip"  # requests cannot decode brotli

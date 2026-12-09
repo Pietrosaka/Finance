@@ -1,5 +1,6 @@
 """Testes de ponta a ponta da API com banco em memória (mongomock) e login simulado."""
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ os.environ.setdefault("CLERK_SECRET_KEY", "sk_test_x")
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import pytest
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from mongomock_motor import AsyncMongoMockClient
 
@@ -29,7 +31,7 @@ import routers.reports as r_rep
 for mod in (auth, seed, r_admin, r_ai, r_fin, r_prof, r_rep):
     mod.db = libdb.db
 
-from clerk_auth import require_user
+from clerk_auth import _clerk_proxy_url, require_user
 from server import app
 
 USER = {"user_id": "user_teste_123456", "session_id": "s", "claims": {}}
@@ -136,6 +138,7 @@ async def test_ia_limite_diario(c, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-teste")
     monkeypatch.setenv("AI_DAILY_LIMIT", "2")
     await c.delete("/api/ia/historico")
+    await r_ai.db.ai_usage.delete_one({"_id": USER["user_id"]})
 
     class Bloco:
         type = "text"; text = "ok"
@@ -152,3 +155,48 @@ async def test_ia_limite_diario(c, monkeypatch):
     assert (await c.post("/api/ia/chat", json={"mensagem": "dois"})).status_code == 200
     r = await c.post("/api/ia/chat", json={"mensagem": "tres"})
     assert r.status_code == 429 and "limite" in r.json()["detail"]
+    monkeypatch.setenv("AI_DAILY_LIMIT", "0")
+    await r_ai.db.ai_usage.delete_one({"_id": USER["user_id"]})
+    bloqueada = await c.post("/api/ia/chat", json={"mensagem": "limite zero"})
+    assert bloqueada.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_ia_limite_bloqueia_requisicoes_concorrentes(c, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-teste")
+    monkeypatch.setenv("AI_DAILY_LIMIT", "1")
+    await r_ai.db.ai_usage.delete_one({"_id": USER["user_id"]})
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class Bloco:
+        type = "text"; text = "ok"
+    class Resp:
+        content = [Bloco()]
+    class Msgs:
+        async def create(self, **kw):
+            started.set()
+            await release.wait()
+            return Resp()
+    class Fake:
+        def __init__(self, **kw): self.messages = Msgs()
+    import anthropic
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", Fake)
+
+    primeira = asyncio.create_task(c.post("/api/ia/chat", json={"mensagem": "primeira"}))
+    await started.wait()
+    segunda = await c.post("/api/ia/chat", json={"mensagem": "segunda"})
+    release.set()
+    primeira_resposta = await primeira
+
+    assert primeira_resposta.status_code == 200
+    assert segunda.status_code == 429
+
+
+def test_proxy_clerk_exige_url_publica_https(monkeypatch):
+    monkeypatch.setenv("APP_PUBLIC_URL", "https://financas.example.com/")
+    assert _clerk_proxy_url() == "https://financas.example.com/api/__clerk"
+    monkeypatch.setenv("APP_PUBLIC_URL", "http://financas.example.com")
+    with pytest.raises(HTTPException) as erro:
+        _clerk_proxy_url()
+    assert erro.value.status_code == 503

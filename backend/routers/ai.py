@@ -6,6 +6,8 @@ from datetime import timedelta
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from lib.auth import current_member
 from lib.db import db
@@ -26,7 +28,7 @@ SYSTEM_PROMPT = """Você é o assistente financeiro do Finance.com, um app de fi
 # Modelo configurável por variável de ambiente (AI_MODEL).
 MODELO_PADRAO = "claude-haiku-5-5"
 
-# Teto de mensagens por usuário nas últimas 24h (AI_DAILY_LIMIT), pra ninguém queimar a chave.
+# Teto de mensagens por usuário por dia UTC, pra ninguém queimar a chave.
 LIMITE_PADRAO = 20
 
 
@@ -102,6 +104,32 @@ def _montar_historico(docs: list, nova_mensagem: str) -> list[dict]:
     return msgs
 
 
+async def _reservar_cota_ia(user_id: str, limite: int) -> bool:
+    if limite <= 0:
+        return False
+    dia = utcnow().date().isoformat()
+    filtro = {"_id": user_id, "dia": dia, "quantidade": {"$lt": limite}}
+    await db.ai_usage.update_one(
+        {"_id": user_id, "dia": {"$ne": dia}},
+        {"$set": {"dia": dia, "quantidade": 0}},
+    )
+    try:
+        uso = await db.ai_usage.find_one_and_update(
+            filtro,
+            {"$inc": {"quantidade": 1}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+    except DuplicateKeyError:
+        # Another request created or exhausted this user's counter first.
+        uso = await db.ai_usage.find_one_and_update(
+            filtro,
+            {"$inc": {"quantidade": 1}},
+            return_document=ReturnDocument.AFTER,
+        )
+    return uso is not None
+
+
 @router.post("/ia/chat", response_model=AiMessage)
 async def conversar_ia(body: ChatCreate, member: dict = Depends(current_member)):
     uid = member["user_id"]
@@ -114,9 +142,7 @@ async def conversar_ia(body: ChatCreate, member: dict = Depends(current_member))
         raise HTTPException(status_code=503, detail="O assistente de IA não está configurado neste ambiente.")
 
     limite = int(os.environ.get("AI_DAILY_LIMIT", LIMITE_PADRAO))
-    usadas = await db.ai_messages.count_documents(
-        {"user_id": uid, "role": "user", "created_at": {"$gte": utcnow() - timedelta(hours=24)}})
-    if usadas >= limite:
+    if not await _reservar_cota_ia(uid, limite):
         raise HTTPException(
             status_code=429,
             detail=f"Você chegou ao limite de {limite} mensagens por dia com o assistente. Volte amanhã.")

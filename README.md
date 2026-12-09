@@ -91,7 +91,8 @@ Uma combinação gratuita que funciona bem: banco no **MongoDB Atlas**, backend 
 (`uvicorn server:app --host 0.0.0.0 --port $PORT`), front no **Vercel** ou **Netlify**
 (`npm run build`, pasta `dist`). O front chama sempre `/api/...`, então configure um redirecionamento
 (rewrite) de `/api/*` pro endereço do backend, ou sirva os dois no mesmo domínio.
-Em produção troque as chaves do Clerk pelas de produção (`pk_live_...`) e ajuste `CORS_ORIGINS`.
+Em produção troque as chaves do Clerk pelas de produção (`pk_live_...`), ajuste `CORS_ORIGINS`
+e defina `APP_PUBLIC_URL` como a URL HTTPS pública do app para o proxy Clerk.
 
 ## Publicar no GitHub
 
